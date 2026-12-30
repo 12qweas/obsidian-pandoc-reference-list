@@ -1,9 +1,9 @@
 {
 	"id": "Custom-obsidian-pandoc-reference",
 	"name": "Custom Pandoc Reference",
-	"version": "1.3.0",
+	"version": "1.4.0",
 	"minAppVersion": "0.15.0",
-	"description": "Displays a formatted reference in the sidebar for each pandoc citekey present in the current document.",
+	"description": "Number and navigate figures and tables, preview Pandoc citations, and list references from local bibliographies or Zotero.",
 	"author": "mgmeyers",
 	"authorUrl": "https://github.com/mgmeyers/obsidian-pandoc-reference-list",
 	"isDesktopOnly": true

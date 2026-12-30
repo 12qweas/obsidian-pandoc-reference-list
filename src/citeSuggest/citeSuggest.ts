@@ -6,30 +6,27 @@ import {
   EditorSuggest,
   EditorSuggestContext,
   EditorSuggestTriggerInfo,
-  MarkdownView,
   Platform,
+  TFile,
 } from 'obsidian';
-import { PartialCSLEntry } from 'src/bib/types';
-import ReferenceList from 'src/main';
-
-interface Loading {
-  loading: boolean;
-}
+import { noteBibliography } from '../bib/bibManager';
+import type { PartialCSLEntry } from '../bib/types';
+import { getCachedEditorScan } from '../figures/figureExtension';
+import { t } from '../lang/helpers';
+import type ReferenceList from '../main';
+import { inInlineCode } from '../parser/markdown';
 
 const triggerRE = /(^|[ \t\v[\-\r\n;])(@)([\p{L}\p{N}:.#$%&\-+?<>~_/]+)$/u;
 
-export class CiteSuggest extends EditorSuggest<
-  Fuse.FuseResult<PartialCSLEntry> | Loading
-> {
+export class CiteSuggest extends EditorSuggest<Fuse.FuseResult<PartialCSLEntry>> {
   private plugin: ReferenceList;
-  private app: App;
+  private request = 0;
 
   limit: number = 20;
 
   constructor(app: App, plugin: ReferenceList) {
     super(app);
 
-    this.app = app;
     this.plugin = plugin;
 
     (this as any).suggestEl.addClass('pwc-suggest');
@@ -38,24 +35,22 @@ export class CiteSuggest extends EditorSuggest<
       return false;
     });
 
-    (this as any).scope.register(['Alt'], 'Enter', (evt: KeyboardEvent) => {
-      (this as any).suggestions.useSelectedItem(evt);
-      return false;
-    });
-
     this.setInstructions([
       {
         command: Platform.isMacOS ? '⌘ ↵' : 'ctrl ↵',
-        purpose: 'Wrap cite key with brackets',
-      },
-      {
-        command: Platform.isMacOS ? '⌥ ↵' : 'alt ↵',
-        purpose: 'Insert using template',
+        purpose: t('Wrap cite key with brackets'),
       },
     ]);
   }
 
-  getSuggestions(context: EditorSuggestContext) {
+  close() {
+    this.request++;
+    this.plugin.bibManager.releaseSuggestions();
+    super.close();
+  }
+
+  async getSuggestions(context: EditorSuggestContext) {
+    const request = ++this.request;
     if (
       !context.query ||
       context.query.length < 2 ||
@@ -67,36 +62,23 @@ export class CiteSuggest extends EditorSuggest<
     const { plugin } = this;
     if (!plugin.initPromise.settled) return null;
 
-    const { bibManager } = plugin;
-
-    let fuse = bibManager.fuse;
-    if (bibManager.fileCache.has(context.file)) {
-      const cache = bibManager.fileCache.get(context.file);
-      fuse = cache.source.fuse;
+    try {
+      const fuse = await plugin.bibManager.getSuggestionIndex(context.file);
+      if (request !== this.request) return null;
+      const results = fuse?.search(context.query, { limit: this.limit });
+      return results?.length ? results : null;
+    } catch (error) {
+      if (request === this.request) console.error('Error loading citation suggestions', error);
+      return null;
     }
-
-    const results = fuse?.search(context.query, {
-      limit: this.limit,
-    });
-
-    return results?.length ? results : null;
   }
 
   renderSuggestion(
-    suggestion: Fuse.FuseResult<PartialCSLEntry> | Loading,
+    sugg: Fuse.FuseResult<PartialCSLEntry>,
     el: HTMLElement
   ): void {
     const frag = createFragment();
 
-    if ((suggestion as { loading: boolean }).loading) {
-      frag
-        .createSpan({ cls: 'pwc-suggest-loading-wrapper' })
-        .createSpan({ cls: 'pwc-suggest-loading' });
-      el.setText(frag);
-      return;
-    }
-
-    const sugg = suggestion as Fuse.FuseResult<PartialCSLEntry>;
     const item = sugg.item;
 
     if (!sugg.matches || !sugg.matches.length) {
@@ -141,31 +123,24 @@ export class CiteSuggest extends EditorSuggest<
     el.setText(frag);
   }
 
-  lastSelect: EditorPosition = null;
+  private lastSelect?: { editor: Editor; line: number; ch: number };
   selectSuggestion(
     suggestion: Fuse.FuseResult<PartialCSLEntry>,
     event: KeyboardEvent | MouseEvent
   ): void {
-    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!activeView) {
-      return;
-    }
-
-    let replaceStr = '';
-    if (event.metaKey || event.ctrlKey) {
-      replaceStr = `[@${suggestion.item.id}]`;
-    } else {
-      replaceStr = `@${suggestion.item.id}`;
-    }
-
-    const { start, end } = this.context;
-
-    activeView.editor.replaceRange(replaceStr, start, end);
-
+    if (!this.context) return;
+    const { editor, start, end, query } = this.context;
+    if (editor.getRange(start, end) !== '@' + query) return this.close();
+    const key = '@' + suggestion.item.id;
+    const line = editor.getLine(start.line);
+    const wrapped = line[start.ch - 1] === '[' && line[end.ch] === ']';
+    const replaceStr = (event.metaKey || event.ctrlKey) && !wrapped ? '[' + key + ']' : key;
     this.lastSelect = {
+      editor,
       ch: start.ch + replaceStr.length,
       line: start.line,
     };
+    editor.replaceRange(replaceStr, start, end);
     this.close();
   }
 
@@ -173,34 +148,40 @@ export class CiteSuggest extends EditorSuggest<
   async refreshZBib() {
     if (this.isRefreshing) return;
     this.isRefreshing = true;
-    await this.plugin.bibManager.refreshGlobalZBib();
-    this.isRefreshing = false;
+    try {
+      await this.plugin.bibManager.refreshGlobalZBib();
+    } catch (error) {
+      console.error('Error refreshing Zotero suggestions', error);
+    } finally {
+      this.isRefreshing = false;
+    }
   }
 
-  onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo {
+  onTrigger(cursor: EditorPosition, editor: Editor, file: TFile): EditorSuggestTriggerInfo {
     const { enableCiteKeyCompletion, pullFromZotero } = this.plugin.settings;
     if (!enableCiteKeyCompletion) return null;
 
     const { lastSelect } = this;
+    this.lastSelect = undefined;
     if (
-      lastSelect &&
+      lastSelect?.editor === editor &&
       cursor.ch === lastSelect.ch &&
       cursor.line === lastSelect.line
     ) {
       return null;
     }
 
-    const line = (editor.getLine(cursor.line) || '').substring(0, cursor.ch);
-    const match = line.match(triggerRE);
+    const line = editor.getLine(cursor.line) || '';
+    const match = line.slice(0, cursor.ch).match(triggerRE);
 
-    if (!match) return null;
-    this.lastSelect = null;
-
-    if (!this.context && pullFromZotero) {
+    if (!match || /^(?:fig|tbl)(?::|$)/.test(match[3])) return null;
+    const triggerIndex = match.index + match[1].length;
+    if (getCachedEditorScan(editor)?.excludedLines.has(cursor.line) ||
+        inInlineCode(line, triggerIndex)) return null;
+    if (!this.context && pullFromZotero && !noteBibliography(file)) {
       this.refreshZBib();
     }
 
-    const triggerIndex = match.index + match[1].length;
     const startPos = {
       line: cursor.line,
       ch: triggerIndex,

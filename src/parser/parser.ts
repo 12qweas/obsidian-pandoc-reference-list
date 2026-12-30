@@ -1,4 +1,5 @@
 import { locatorToTerm, locators } from './locators';
+import { escaped, inlineCode, markdownBlockFilter } from './markdown';
 
 export enum SegmentType {
   at = 'at',
@@ -283,6 +284,7 @@ export function getCitations(
   let composite = false;
 
   const push = () => {
+    if (!key) return;
     const cite: Citation = {
       id: key,
     };
@@ -303,6 +305,7 @@ export function getCitations(
     suppressAuthor = false;
 
     cites.push(cite);
+    key = undefined;
   };
 
   for (let i = 0; i < segments.length; i++) {
@@ -363,6 +366,45 @@ export function getCitations(
   };
 }
 
+/** Parse a complete note. DOM text and editor viewports may start mid-block. */
+export function getMarkdownCitationSegments(content: string, ignoreLinks = false) {
+  const segments: Segment[][] = [];
+  if (!content.includes('@')) return segments;
+  const excluded = markdownBlockFilter(content);
+  const breaks = /\r\n?|\n/g;
+  let offset = 0;
+  let line = 0;
+
+  const parse = (text: string, start: number) => {
+    if (!text.includes('@')) return;
+    for (const parts of getCitationSegments(text, ignoreLinks)) {
+      if (escaped(text, parts[0].from)) continue;
+      for (const part of parts) {
+        part.from += start;
+        part.to += start;
+      }
+      segments.push(parts);
+    }
+  };
+
+  while (offset < content.length) {
+    const next = breaks.exec(content);
+    const text = content.slice(offset, next?.index ?? content.length);
+    if (!excluded(text, line) && text.includes('@')) {
+      let start = 0;
+      for (const [from, to] of inlineCode(text)) {
+        parse(text.slice(start, from), offset + start);
+        start = to;
+      }
+      parse(text.slice(start), offset + start);
+    }
+    if (!next) break;
+    offset = breaks.lastIndex;
+    line++;
+  }
+  return segments;
+}
+
 export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
   const segments: Segment[][] = [];
 
@@ -370,10 +412,16 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
   let seekState: State = null;
 
   const endSegment = () => {
-    if (state.encounteredKey) {
+    if (state.encounteredKey && state.segment.some((s) => s.type === SegmentType.key)) {
       segments.push(state.segment);
     }
     state = null;
+  };
+
+  const finishPendingKey = () => {
+    if (!seekState) return;
+    segments.push(seekState.segment);
+    seekState = null;
   };
 
   const newCurrent = (i: number, c: string, type: SegmentType): Segment => {
@@ -422,6 +470,7 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
         }
         state = newState();
         state.bracketDepth = 1;
+        state.shouldCancelSeek = !!seekState;
         state.currentSegment = newCurrent(i, c, SegmentType.bracket);
         state.inBrackets = true;
         if (prev === '[') state.inLink = true;
@@ -429,10 +478,18 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
       }
     }
 
-    if (c === '@' && isValidPreKey(prev)) {
-      if (seekState && state.shouldCancelSeek) {
-        segments.push(seekState.segment);
-        seekState = null;
+    if (
+      c === '@' && isValidPreKey(prev) &&
+      !str.startsWith('@fig:', i) && !str.startsWith('@tbl:', i)
+    ) {
+      if (state?.seekingSuffix) endSegment();
+      if (seekState && state?.shouldCancelSeek) {
+        // A new citation after a narrative one is independent unless the
+        // bracket starts with a locator and separator, or a suppressor.
+        finishPendingKey();
+        if (state.currentSegment.type === SegmentType.suffix) {
+          state.currentSegment.type = SegmentType.prefix;
+        }
       }
 
       if (state?.inBrackets) {
@@ -562,6 +619,7 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
 
         if (space.test(next)) {
           if (!state.inBrackets) {
+            endCurrent(i);
             endSegment();
           } else {
             endCurrent(i);
@@ -590,6 +648,7 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
     if (state?.inBrackets) {
       if (isTerminus(c)) {
         state = null;
+        finishPendingKey();
         continue;
       }
 
@@ -599,7 +658,7 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
           if (ignoreLinks) {
             if (state.inLink || next === '(') {
               state = null;
-              seekState = null;
+              finishPendingKey();
               continue;
             }
           }
@@ -714,6 +773,25 @@ export function getCitationSegments(str: string, ignoreLinks: boolean = false) {
   if (state?.seekingSuffix) {
     segments.push(state.segment);
   }
+  finishPendingKey();
 
-  return segments;
+  if (!str.includes('@fig:') && !str.includes('@tbl:')) return segments;
+
+  // In mixed groups keep the surrounding text, including cross-references,
+  // visible. Only the ordinary citekeys belong to the bibliography.
+  const result: Segment[][] = [];
+  for (const parts of segments) {
+    if (!parts.some((s) => /@(?:fig|tbl):/.test(s.val))) {
+      result.push(parts);
+      continue;
+    }
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].type !== SegmentType.at) continue;
+      let end = i + 1;
+      while (parts[end]?.type === SegmentType.key ||
+             parts[end]?.type === SegmentType.curlyBracket) end++;
+      if (end > i + 1) result.push(parts.slice(i, end));
+    }
+  }
+  return result;
 }

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "customRef",
+    "type": "webpage",
+    "title": "Custom Pandoc Reference",
+    "URL": "https://github.com/12qweas/obsidian-pandoc-reference-list"
+  },
+  {
+    "id": "upstream",
+    "type": "webpage",
+    "title": "Obsidian Pandoc Reference List",
+    "URL": "https://github.com/mgmeyers/obsidian-pandoc-reference-list"
+  }
+]

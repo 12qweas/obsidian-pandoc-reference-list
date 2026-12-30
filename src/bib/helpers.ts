@@ -2,11 +2,54 @@ import { execa } from 'execa';
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
-import download from 'download';
-import { request } from 'http';
+import http, { RequestOptions } from 'http';
 import { CSLList, PartialCSLEntry } from './types';
 
 export const DEFAULT_ZOTERO_PORT = '23119';
+
+// Use a single request lifecycle for remote CSL files and local Better BibTeX
+// calls. A failed connection can emit an error before a response exists.
+function requestText(target: string | RequestOptions, body?: string, timeout = 30000) {
+  return new Promise<string>((resolve, reject) => {
+    const req = typeof target === 'string' && /^https:\/\//i.test(target)
+      ? https.request(target)
+      : http.request(target);
+    const timer = setTimeout(() => {
+      reject(new Error('Request timed out'));
+      req.destroy();
+    }, timeout);
+    function fail(error: Error) {
+      clearTimeout(timer);
+      reject(error);
+    }
+    req.on('error', fail);
+    req.on('response', (response) => {
+      response.on('error', fail);
+      response.on('aborted', () => fail(new Error('Response interrupted')));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        fail(new Error(`HTTP ${response.statusCode}`));
+        response.resume();
+        return;
+      }
+      let output = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => (output += chunk));
+      response.on('end', () => {
+        clearTimeout(timer);
+        resolve(output);
+      });
+    });
+    req.end(body);
+  });
+}
+
+function zoteroRequest(port: string, path: string, body?: string, timeout?: number) {
+  return requestText({
+    host: '127.0.0.1', port, path,
+    method: body ? 'POST' : 'GET',
+    headers: body ? { ...defaultHeaders, 'Content-Length': Buffer.byteLength(body) } : undefined,
+  }, body, timeout);
+}
 
 function ensureDir(dir: string) {
   if (!fs.existsSync(dir)) {
@@ -70,6 +113,27 @@ export async function bibToCSL(
   return JSON.parse(res.stdout);
 }
 
+type CSLResource = 'style' | 'locale';
+
+function isCSLResource(text: string, kind: CSLResource) {
+  const xml = new DOMParser().parseFromString(text, 'application/xml');
+  return xml.documentElement?.localName === kind && !xml.getElementsByTagName('parsererror').length;
+}
+
+async function loadCSLResource(url: string, outpath: string, kind: CSLResource) {
+  if (fs.existsSync(outpath)) {
+    const cached = fs.readFileSync(outpath, 'utf8');
+    if (isCSLResource(cached, kind)) return cached;
+  }
+
+  // Error pages can return HTTP 200 and include a nested HTML <style> element.
+  const text = await requestText(url);
+  if (!isCSLResource(text, kind)) throw new Error(`Invalid CSL ${kind}`);
+  ensureDir(path.dirname(outpath));
+  fs.writeFileSync(outpath, text);
+  return text;
+}
+
 export async function getCSLLocale(
   localeCache: Map<string, string>,
   cacheDir: string,
@@ -82,34 +146,7 @@ export async function getCSLLocale(
   const url = `https://raw.githubusercontent.com/citation-style-language/locales/master/locales-${lang}.xml`;
   const outpath = path.join(cacheDir, `locales-${lang}.xml`);
 
-  ensureDir(cacheDir);
-  if (fs.existsSync(outpath)) {
-    const localeData = fs.readFileSync(outpath).toString();
-    localeCache.set(lang, localeData);
-    return localeData;
-  }
-
-  const str = await new Promise<string>((res, rej) => {
-    https.get(url, (result) => {
-      let output = '';
-
-      result.setEncoding('utf8');
-      result.on('data', (chunk) => (output += chunk));
-      result.on('error', (e) => rej(`Downloading locale: ${e}`));
-      result.on('close', () => {
-        rej(new Error('Error: cannot download locale'));
-      });
-      result.on('end', () => {
-        if (/^404: Not Found/.test(output)) {
-          rej(new Error('Error downloading locale: 404: Not Found'));
-        } else {
-          res(output);
-        }
-      });
-    });
-  });
-
-  fs.writeFileSync(outpath, str);
+  const str = await loadCSLResource(url, outpath, 'locale');
   localeCache.set(lang, str);
   return str;
 }
@@ -143,34 +180,7 @@ export async function getCSLStyle(
   const fileFromURL = url.split('/').pop();
   const outpath = path.join(cacheDir, fileFromURL);
 
-  ensureDir(cacheDir);
-  if (fs.existsSync(outpath)) {
-    const styleData = fs.readFileSync(outpath).toString();
-    styleCache.set(url, styleData);
-    return styleData;
-  }
-
-  const str = await new Promise<string>((res, rej) => {
-    https.get(url, (result) => {
-      let output = '';
-
-      result.setEncoding('utf8');
-      result.on('data', (chunk) => (output += chunk));
-      result.on('error', (e) => rej(`Error downloading CSL: ${e}`));
-      result.on('close', () => {
-        rej(new Error('Error: cannot download CSL'));
-      });
-      result.on('end', () => {
-        try {
-          res(output);
-        } catch (e) {
-          rej(e);
-        }
-      });
-    });
-  });
-
-  fs.writeFileSync(outpath, str);
+  const str = await loadCSLResource(url, outpath, 'style');
   styleCache.set(url, str);
   return str;
 }
@@ -182,56 +192,18 @@ export const defaultHeaders = {
   Connection: 'keep-alive',
 };
 
-function getGlobal() {
-  if (window?.activeWindow) return activeWindow;
-  if (window) return window;
-  return global;
+async function zoteroRPC(port: string, method: string, params?: unknown[]) {
+  if (!(await isZoteroRunning(port))) return null;
+  const body = JSON.stringify({ jsonrpc: '2.0', method, params });
+  const json = JSON.parse(await zoteroRequest(port, '/better-bibtex/json-rpc', body));
+  if (json.error) throw new Error(json.error.message || 'Zotero RPC error');
+  return json.result;
 }
 
 export async function getZUserGroups(
   port: string = DEFAULT_ZOTERO_PORT
 ): Promise<Array<{ id: number; name: string }>> {
-  if (!(await isZoteroRunning(port))) return null;
-
-  return new Promise((res, rej) => {
-    const body = JSON.stringify({
-      jsonrpc: '2.0',
-      method: 'user.groups',
-    });
-
-    const postRequest = request(
-      {
-        host: '127.0.0.1',
-        port: port,
-        path: '/better-bibtex/json-rpc',
-        method: 'POST',
-        headers: {
-          ...defaultHeaders,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      },
-      (result) => {
-        let output = '';
-
-        result.setEncoding('utf8');
-        result.on('data', (chunk) => (output += chunk));
-        result.on('error', (e) => rej(`Error connecting to Zotero: ${e}`));
-        result.on('close', () => {
-          rej(new Error('Error: cannot connect to Zotero'));
-        });
-        result.on('end', () => {
-          try {
-            res(JSON.parse(output).result);
-          } catch (e) {
-            rej(e);
-          }
-        });
-      }
-    );
-
-    postRequest.write(body);
-    postRequest.end();
-  });
+  return zoteroRPC(port, 'user.groups');
 }
 
 function panNum(n: number) {
@@ -253,48 +225,17 @@ export async function getZModified(
   groupId: number,
   since: number
 ): Promise<CSLList> {
-  if (!(await isZoteroRunning(port))) return null;
+  return zoteroRPC(port, 'item.search', [
+    [['dateModified', 'isAfter', timestampToZDate(since)]], groupId,
+  ]);
+}
 
-  return new Promise((res, rej) => {
-    const body = JSON.stringify({
-      jsonrpc: '2.0',
-      method: 'item.search',
-      params: [[['dateModified', 'isAfter', timestampToZDate(since)]], groupId],
-    });
-
-    const postRequest = request(
-      {
-        host: '127.0.0.1',
-        port: port,
-        path: '/better-bibtex/json-rpc',
-        method: 'POST',
-        headers: {
-          ...defaultHeaders,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      },
-      (result) => {
-        let output = '';
-
-        result.setEncoding('utf8');
-        result.on('data', (chunk) => (output += chunk));
-        result.on('error', (e) => rej(`Error connecting to Zotero: ${e}`));
-        result.on('close', () => {
-          rej(new Error('Error: cannot connect to Zotero'));
-        });
-        result.on('end', () => {
-          try {
-            res(JSON.parse(output).result);
-          } catch (e) {
-            rej(e);
-          }
-        });
-      }
-    );
-
-    postRequest.write(body);
-    postRequest.end();
-  });
+function parseLibrary(text: string): CSLList {
+  const items = JSON.parse(text);
+  if (!Array.isArray(items) || !items.every((item) => item?.id != null)) {
+    throw new Error('Invalid Zotero library');
+  }
+  return items;
 }
 
 function applyGroupID(list: CSLList, groupId: number) {
@@ -308,33 +249,44 @@ export async function getZBib(
   port: string = DEFAULT_ZOTERO_PORT,
   cacheDir: string,
   groupId: number,
-  loadCached?: boolean
+  loadCached?: boolean,
+  onDownloaded?: () => void
 ) {
-  const isRunning = await isZoteroRunning(port);
   const cached = path.join(cacheDir, `zotero-library-${groupId}.json`);
+  const readCache = async () => {
+    if (!fs.existsSync(cached)) return null;
+    const list = parseLibrary(await fs.promises.readFile(cached, 'utf8'));
+    return applyGroupID(list, groupId);
+  };
 
-  ensureDir(cacheDir);
-  if (loadCached || !isRunning) {
-    if (fs.existsSync(cached)) {
-      return applyGroupID(
-        JSON.parse(fs.readFileSync(cached).toString()) as CSLList,
-        groupId
-      );
-    }
-    if (!isRunning) {
-      return null;
+  if (loadCached) {
+    try {
+      const existing = await readCache();
+      if (existing) return existing;
+    } catch (error) {
+      console.warn('Cannot read cached Zotero library', error);
     }
   }
+  if (!(await isZoteroRunning(port))) return loadCached ? null : readCache();
 
-  const bib = await download(
-    `http://127.0.0.1:${port}/better-bibtex/export/library?/${groupId}/library.json`
-  );
+  let text: string;
+  let list: CSLList;
+  try {
+    text = await zoteroRequest(
+      port, `/better-bibtex/export/library?/${groupId}/library.json`, undefined, 120000
+    );
+    list = parseLibrary(text);
+  } catch (error) {
+    const existing = await readCache();
+    if (!existing) throw error;
+    console.warn('Using cached Zotero library after failed download', error);
+    return existing;
+  }
 
-  const str = bib.toString();
-
-  fs.writeFileSync(cached, str);
-
-  return applyGroupID(JSON.parse(str) as CSLList, groupId);
+  ensureDir(cacheDir);
+  await fs.promises.writeFile(cached, text);
+  onDownloaded?.();
+  return applyGroupID(list, groupId);
 }
 
 export async function refreshZBib(
@@ -343,19 +295,14 @@ export async function refreshZBib(
   groupId: number,
   since: number
 ) {
-  if (!(await isZoteroRunning(port))) {
-    return null;
-  }
-
   const cached = path.join(cacheDir, `zotero-library-${groupId}.json`);
-  ensureDir(cacheDir);
   if (!fs.existsSync(cached)) {
     return null;
   }
 
-  const mList = (await getZModified(port, groupId, since)) as CSLList;
+  const mList = await getZModified(port, groupId, since);
 
-  if (!mList?.length) {
+  if (!Array.isArray(mList) || !mList.length) {
     return null;
   }
 
@@ -369,7 +316,8 @@ export async function refreshZBib(
     newKeys.add(mod.id);
   }
 
-  const list = JSON.parse(fs.readFileSync(cached).toString()) as CSLList;
+  if (!modified.size) return null;
+  const list = parseLibrary(await fs.promises.readFile(cached, 'utf8'));
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
@@ -383,7 +331,7 @@ export async function refreshZBib(
     list.push(modified.get(key));
   }
 
-  fs.writeFileSync(cached, JSON.stringify(list));
+  await fs.promises.writeFile(cached, JSON.stringify(list));
 
   return {
     list: applyGroupID(list, groupId),
@@ -392,18 +340,12 @@ export async function refreshZBib(
 }
 
 export async function isZoteroRunning(port: string = DEFAULT_ZOTERO_PORT) {
-  const p = download(`http://127.0.0.1:${port}/better-bibtex/cayw?probe=true`);
-  const res = await Promise.race([
-    p,
-    new Promise((res) => {
-      getGlobal().setTimeout(() => {
-        res(null);
-        p.destroy();
-      }, 150);
-    }),
-  ]);
-
-  return res?.toString() === 'ready';
+  try {
+    const result = await zoteroRequest(port, '/better-bibtex/cayw?probe=true', undefined, 500);
+    return result === 'ready';
+  } catch {
+    return false;
+  }
 }
 
 export async function getItemJSONFromCiteKeys(
@@ -411,66 +353,14 @@ export async function getItemJSONFromCiteKeys(
   citeKeys: string[],
   libraryID: number
 ) {
-  if (!(await isZoteroRunning(port))) return null;
-
-  let res: any;
   try {
-    res = await new Promise((res, rej) => {
-      const body = JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'item.export',
-        params: [citeKeys, '36a3b0b5-bad0-4a04-b79b-441c7cef77db', libraryID],
-      });
-
-      const postRequest = request(
-        {
-          host: '127.0.0.1',
-          port: port,
-          path: '/better-bibtex/json-rpc',
-          method: 'POST',
-          headers: {
-            ...defaultHeaders,
-            'Content-Length': Buffer.byteLength(body),
-          },
-        },
-        (result) => {
-          let output = '';
-
-          result.setEncoding('utf8');
-          result.on('data', (chunk) => (output += chunk));
-          result.on('error', (e) => rej(`Error connecting to Zotero: ${e}`));
-          result.on('close', () => {
-            rej(new Error('Error: cannot connect to Zotero'));
-          });
-          result.on('end', () => {
-            try {
-              res(JSON.parse(output));
-            } catch (e) {
-              rej(e);
-            }
-          });
-        }
-      );
-
-      postRequest.write(body);
-      postRequest.end();
-    });
-  } catch (e) {
-    console.error(e);
-    return null;
-  }
-
-  try {
-    if (res.error?.message) {
-      console.error(new Error(res.error.message));
-      return null;
-    }
-
-    return Array.isArray(res.result)
-      ? JSON.parse(res.result[2]).items
-      : JSON.parse(res.result).items;
-  } catch (e) {
-    console.error(e);
+    const result = await zoteroRPC(port, 'item.export', [
+      citeKeys, '36a3b0b5-bad0-4a04-b79b-441c7cef77db', libraryID,
+    ]);
+    if (!result) return null;
+    return JSON.parse(Array.isArray(result) ? result[2] : result).items;
+  } catch (error) {
+    console.error(error);
     return null;
   }
 }

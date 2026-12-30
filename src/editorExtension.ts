@@ -19,15 +19,14 @@ import {
 
 import {
   RenderedCitation,
-  Segment,
   SegmentType,
   getCitationSegments,
 } from './parser/parser';
 import { BibManager, FileCache } from './bib/bibManager';
-import equal from 'fast-deep-equal';
+import { findEditorCitation } from './parser/citationIndex';
 import { TooltipManager } from './tooltip';
 
-const ignoreListRegEx = /code|math|templater|hashtag/;
+const ignoreListRegEx = /code|math|templater|hashtag|frontmatter/;
 
 const citeMark = (
   citekey: string,
@@ -46,7 +45,7 @@ const citeMark = (
     'data-source': sourceFile || '',
   };
 
-  if (noteIndex) attr.noteIndex = noteIndex;
+  if (noteIndex) attr['data-note-index'] = noteIndex;
 
   return Decoration.mark({
     class: cls.join(' '),
@@ -83,7 +82,8 @@ class CiteWidget extends WidgetType {
   }
 
   eq(widget: this): boolean {
-    return this.cite === widget.cite;
+    return this.cite === widget.cite &&
+      this.sourcePath === widget.sourcePath && this.linkText === widget.linkText;
   }
 
   toDOM() {
@@ -143,10 +143,6 @@ const citeDeco = (
     widget: new CiteWidget(cite, sourcePath, linkText),
   });
 
-function onlyValType(segs: Segment[]) {
-  return segs.map((s) => ({ type: s.type, val: s.val }));
-}
-
 export const citeKeyPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
@@ -184,8 +180,6 @@ export const citeKeyPlugin = ViewPlugin.fromClass(
       // Don't get the syntax tree until we have to
       let tree: Tree;
 
-      const matched = new Set<RenderedCitation>();
-
       for (const { from, to } of view.visibleRanges) {
         const range = view.state.sliceDoc(from, to);
         const segments = getCitationSegments(
@@ -195,15 +189,13 @@ export const citeKeyPlugin = ViewPlugin.fromClass(
 
         for (const match of segments) {
           if (!tree) tree = syntaxTree(view.state);
-          const rendered = citekeyCache?.citations.find(
-            (c) =>
-              !matched.has(c) &&
-              equal(onlyValType(c?.data || []), onlyValType(match))
+          const firstProps = tree.resolveInner(from + match[0].from, 1).type.prop(tokenClassNodeProp);
+          if (firstProps && ignoreListRegEx.test(firstProps)) continue;
+          const rendered = findEditorCitation(
+            citekeyCache?.editorCitations,
+            match,
+            from
           );
-
-          if (rendered) {
-            matched.add(rendered);
-          }
 
           if (isLivePreview) {
             if (rendered) {
@@ -250,7 +242,7 @@ export const citeKeyPlugin = ViewPlugin.fromClass(
             const start = from + part.from;
             const end = from + part.to;
 
-            const nodeProps = tree
+            const nodeProps = i === 0 ? firstProps : tree
               .resolveInner(start, 1)
               .type.prop(tokenClassNodeProp);
 

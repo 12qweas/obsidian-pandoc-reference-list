@@ -23,7 +23,7 @@ export class ReferenceListView extends ItemView {
   }
 
   setViewContent(bib: HTMLElement) {
-    if (bib && this.contentEl.firstChild !== bib) {
+    if (bib && bib.parentElement !== this.contentEl) {
       let count = 0;
       bib.findAll('.csl-entry').forEach((e) => {
         count++;

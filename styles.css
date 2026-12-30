@@ -1,5 +1,17 @@
 /* @settings
-   (保持原有 @settings 块内容不变，为了简洁这里不重复列出)
+name: Custom Pandoc Reference
+id: custom-pandoc-reference
+settings:
+    - id: pwc-font-size
+      title: Reference list font size
+      type: variable-number
+      default: 14
+      format: px
+    - id: pwc-tooltip-font-size
+      title: Citation tooltip font size
+      type: variable-number
+      default: 14
+      format: px
 */
 
 body {
@@ -64,8 +76,9 @@ body {
 .pwc-tooltip.collapsed-links a::after, .pwc-reference-list.collapsed-links a::after {
     font-size: var(--pwc-font-size); content: ' '; display: inline-block; width: 1em; height: 1em;
     background-color: var(--text-accent);
-    mask-image: url("data:image/svg+xml,..."); /* (保持原有的SVG) */
-    -webkit-mask-image: url("data:image/svg+xml,...");
+    --pwc-link-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5'/%3E%3C/svg%3E");
+    -webkit-mask: var(--pwc-link-icon) center / contain no-repeat;
+    mask: var(--pwc-link-icon) center / contain no-repeat;
 }
 
 /* ============================================================
@@ -76,10 +89,10 @@ body {
     word-wrap: break-word; position: fixed; font-family: var(--font-interface); font-size: var(--pwc-tooltip-font-size);
     padding: 10px; background-color: var(--background-primary); border: 1px solid var(--background-modifier-border);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1); border-radius: 6px; width: 95vw; max-width: 300px;
-    line-height: 1.4; z-index: var(--layer-popover); overflow: hidden; display: flex; flex-direction: column;
+    line-height: 1.4; z-index: var(--layer-popover); max-height: 80vh; overflow: auto; display: flex; flex-direction: column;
     gap: var(--size-4-2); user-select: text;
 }
-.pwc-tooltip .csl-entry { padding: 0; }
+.pwc-tooltip .csl-entry { padding: 0; font-size: inherit; }
 .pwc-tooltip .csl-entry-wrapper { padding: 0; }
 
 .pwc-tooltips .cm-hmd-barelink { text-decoration: none; }
@@ -132,8 +145,9 @@ body {
    ============================================================ */
 
 .pandoc-widget {
-    font-size: 0.95em; cursor: pointer; transition: all 0.2s ease; border-radius: 3px;
+    font-size: 0.95em; transition: background-color 0.2s ease; border-radius: 3px;
 }
+.pandoc-widget[role="link"] { cursor: pointer; }
 
 /* --- A. Figure Styles --- */
 .pandoc-fig.pandoc-def {
@@ -151,7 +165,7 @@ body {
     font-weight: var(--pandoc-ref-weight);
     background-color: transparent; text-decoration: none; display: inline; text-align: left; width: auto; padding: 0 2px;
 }
-.pandoc-fig.pandoc-ref:hover {
+.pandoc-fig.pandoc-ref[role="link"]:hover {
     background-color: color-mix(in srgb, var(--pandoc-ref-color), transparent 90%);
     text-decoration: underline;
 }
@@ -171,7 +185,7 @@ body {
     font-weight: var(--pandoc-tbl-ref-weight);
     display: inline;
 }
-.pandoc-tbl.pandoc-ref:hover {
+.pandoc-tbl.pandoc-ref[role="link"]:hover {
     background-color: color-mix(in srgb, var(--pandoc-tbl-ref-color), transparent 90%);
     text-decoration: underline;
 }
@@ -188,12 +202,11 @@ body {
 }
 
 /* --- C. Integrity Check (Warnings) --- */
-.pandoc-fig.pandoc-def.pandoc-error {
-    color: var(--pandoc-error-color) !important;
-}
-.pandoc-fig.pandoc-ref.pandoc-error {
+.pandoc-widget.pandoc-error {
     color: var(--pandoc-error-color) !important;
     text-decoration: underline wavy var(--pandoc-error-color) !important;
+}
+.pandoc-widget.pandoc-ref.pandoc-error {
     background-color: color-mix(in srgb, var(--pandoc-error-color), transparent 90%);
 }
 
@@ -204,11 +217,18 @@ body {
 .pandoc-nav-container { padding: 10px; }
 
 .pandoc-nav-item {
-    display: block; padding: 6px 10px; margin-bottom: 4px;
-    border-radius: 4px; cursor: pointer; font-size: var(--font-ui-small);
+    display: flex; align-items: center;
+    padding: 4px 8px; margin-bottom: 2px;
+    border-radius: 4px; cursor: pointer;
+    font-size: var(--font-ui-small);
     transition: background-color 0.2s; line-height: 1.4;
 }
 .pandoc-nav-item:hover { background-color: var(--background-modifier-hover); }
 
-.pandoc-nav-text { color: var(--text-normal); }
+.pandoc-nav-text {
+    color: var(--text-normal);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .pandoc-nav-item.is-orphan .pandoc-nav-text { color: var(--pandoc-error-color); }
+
+.pandoc-no-content { padding: 20px; text-align: center; color: var(--text-muted); }

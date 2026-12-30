@@ -150,8 +150,8 @@ export function cite(engine: any, group: CitationGroup[]) {
   });
 
   const bakedCites = engine.rebuildProcessorState(realCites, 'html');
-  const cites: Record<string, RenderedCitation> = {};
-  const makes: Record<string, RenderedCitation> = {};
+  const cites: RenderedCitation[] = [];
+  const makes: RenderedCitation[] = [];
 
   makeCites.forEach((cite) => {
     const cluster = engine.makeCitationCluster(cite.citationItems);
@@ -162,7 +162,7 @@ export function cite(engine: any, group: CitationGroup[]) {
     };
   });
 
-  realCites.forEach((cite, i) => {
+  realCites.forEach((_, i) => {
     const [id, noteIndex, str] = bakedCites[i];
     const gid = idToGroup[id];
     cites[gid] = {
@@ -172,13 +172,9 @@ export function cite(engine: any, group: CitationGroup[]) {
     };
   });
 
-  const out: RenderedCitation[] = [];
-  const keys = Object.keys(cites);
-
-  keys.sort();
-  keys.forEach((k) => {
-    const cite = cites[k];
-    const isNoteStyle = engine.opt.xclass === 'note';
+  // Group indices are numeric. Preserve document order past the tenth citation.
+  const isNoteStyle = engine.opt.xclass === 'note';
+  cites.forEach((cite, k) => {
     if (makes[k]) {
       if (isNoteStyle) {
         cite.note = cite.val;
@@ -190,8 +186,7 @@ export function cite(engine: any, group: CitationGroup[]) {
       cite.note = cite.val;
       cite.val = `<sup>${cite.noteIndex}</sup>`;
     }
-    out.push(cite);
   });
 
-  return out;
+  return cites;
 }

@@ -1,176 +1,112 @@
-import { MarkdownPostProcessorContext } from 'obsidian';
+import type { MarkdownPostProcessorContext } from 'obsidian';
 
-import ReferenceList from './main';
-import { Segment, SegmentType, getCitationSegments } from './parser/parser';
-import equal from 'fast-deep-equal';
+import type ReferenceList from './main';
+import { RenderedCitation, Segment, SegmentType, getCitationSegments } from './parser/parser';
 
-function getCiteClass(isResolved: boolean, isUnresolved: boolean) {
-  const cls = ['pandoc-citation'];
-  if (isResolved) cls.push('is-resolved');
-  if (isUnresolved) cls.push('is-unresolved');
-
-  return cls.join(' ');
+function signature(segments: Segment[]) {
+  return JSON.stringify(segments.map(({ type, val }) => [type, val]));
 }
 
-function onlyValType(segs: Segment[]) {
-  return segs.map((s) => ({ type: s.type, val: s.val }));
+function groupCitations(citations: RenderedCitation[]) {
+  // Identical citations can have different footnote numbers or abbreviated forms.
+  const byText = new Map<string, RenderedCitation[]>();
+  for (let i = citations.length - 1; i >= 0; i--) {
+    const citation = citations[i];
+    const key = signature(citation.data);
+    if (!byText.has(key)) byText.set(key, []);
+    byText.get(key).push(citation);
+  }
+  return byText;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function processCiteKeys(plugin: ReferenceList) {
   return (el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
-    const toRemove: Node[] = [];
-    const walker = el.doc.createNodeIterator(el, NodeFilter.SHOW_TEXT);
-    const sectionInfo = ctx.getSectionInfo(el);
+    const section = ctx.getSectionInfo(el);
+    // Print mode provides the entire preview without section information.
+    if (!section && !el.classList.contains('markdown-preview-view')) return;
+    const { bibManager, settings } = plugin;
+    const cache = bibManager.getCacheForPath(ctx.sourcePath);
+    if (!cache) return;
+    const citations = section
+      ? bibManager.getCitationsForSection(ctx.sourcePath, section.lineStart, section.lineEnd)
+      : cache.citations;
+    if (!citations.length && !cache.unresolvedKeys.size) return;
 
-    if (!sectionInfo && !el.hasClass('markdown-preview-view')) return;
-
-    // We wont get a sectionInfo in print mode
-    const cache = plugin.bibManager.getCacheForPath(ctx.sourcePath);
-    const sectionCites = sectionInfo
-      ? plugin.bibManager.getCitationsForSection(
-          ctx.sourcePath,
-          sectionInfo.lineStart,
-          sectionInfo.lineEnd
-        )
-      : cache?.citations;
-
-    if (!sectionCites?.length) return;
-
-    let node;
+    const byText = groupCitations(citations);
+    const doc = el.ownerDocument;
+    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let node: Node;
     while ((node = walker.nextNode())) {
-      if (node.parentElement && node.parentElement.tagName === 'CODE') {
-        continue;
-      }
+      if (!node.nodeValue.includes('@')) continue;
+      if (node.parentElement?.closest(
+        'code, pre, .math, .pandoc-widget, .pandoc-citation, .pandoc-citation-formatting'
+      )) continue;
+      nodes.push(node as Text);
+    }
 
-      let content = node.nodeValue;
-      if (node.parentElement.tagName === 'A') {
-        if (!plugin.settings.renderLinkCitations) continue;
-        content = `[${content}]`;
-      }
+    for (const node of nodes) {
+      const inLink = !!node.parentElement?.closest('a');
+      if (inLink && !settings.renderLinkCitations) continue;
+      // Reconstruct the Markdown link label for parsing only.
+      const text = inLink ? '[' + node.data + ']' : node.data;
+      const start = inLink ? 1 : 0;
+      const end = start + node.length;
+      const matches = getCitationSegments(text, !settings.renderLinkCitations);
+      if (!matches.length) continue;
 
-      let frag = createFragment();
-      let pos = 0;
-      let didMatch = false;
-
-      const segments = getCitationSegments(
-        content,
-        !plugin.settings.renderLinkCitations
-      );
-      for (const match of segments) {
-        if (!didMatch) didMatch = true;
-
-        const rendered = sectionCites.find((c) =>
-          equal(onlyValType(c.data), onlyValType(match))
-        );
-
+      const frag = doc.createDocumentFragment();
+      let pos = start;
+      for (const match of matches) {
+        const rendered = byText.get(signature(match))?.pop();
         if (rendered) {
-          const preCite = content.substring(pos, match[0].from);
-          const attr: Record<string, string> = {
-            'data-citekey': rendered.citations.map((c) => c.id).join('|'),
-            'data-source': ctx.sourcePath,
-          };
+          const from = Math.max(start, match[0].from);
+          const to = Math.min(end, match[match.length - 1].to);
+          const span = doc.createElement('span');
+          span.className = 'pandoc-citation is-resolved';
+          span.dataset.citekey = rendered.citations.map((c) => c.id).join('|');
+          span.dataset.source = ctx.sourcePath;
+          if (rendered.note) span.dataset.noteIndex = String(rendered.noteIndex);
 
-          if (rendered.note) {
-            attr['data-note-index'] = rendered.noteIndex.toString();
-          }
-
-          pos = match[match.length - 1].to;
-
-          frag.appendText(preCite);
-          const span = frag.createSpan({
-            attr,
-            cls: getCiteClass(true, false),
-          });
-
-          if (plugin.settings.renderCitationsReadingMode) {
-            if (/</.test(rendered.val)) {
-              const parsed = new DOMParser().parseFromString(
-                rendered.val,
-                'text/html'
-              );
-              span.append(...Array.from(parsed.body.childNodes));
-            } else {
-              span.setText(rendered.val);
-            }
+          if (!settings.renderCitationsReadingMode) {
+            span.textContent = text.slice(from, to);
+          } else if (rendered.val.includes('<')) {
+            const parsed = new DOMParser().parseFromString(rendered.val, 'text/html');
+            span.append(...Array.from(parsed.body.childNodes));
           } else {
-            span.append(node.cloneNode());
+            span.textContent = rendered.val;
           }
-
           plugin.tooltipManager.bindPreviewTooltipHandler(span);
-
+          frag.append(text.slice(pos, from), span);
+          pos = to;
           continue;
         }
 
-        for (let i = 0, len = match.length; i < len; i++) {
-          const part = match[i];
-          const next = match[i + 1];
-          frag.appendText(content.substring(pos, part.from));
-          pos = part.to;
-
-          switch (part.type) {
-            case SegmentType.key: {
-              const { isResolved, isUnresolved } =
-                plugin.bibManager.getResolution(ctx.sourcePath, part.val) || {
-                  isResolved: false,
-                  isUnresolved: false,
-                };
-
-              frag.createSpan({
-                cls: getCiteClass(isResolved, isUnresolved),
-                text: part.val,
-                attr: {
-                  'data-citekey': part.val,
-                  'data-source': ctx.sourcePath,
-                },
-              });
-              continue;
-            }
-            case SegmentType.at: {
-              const { isResolved, isUnresolved } =
-                plugin.bibManager.getResolution(ctx.sourcePath, next?.val) || {
-                  isResolved: false,
-                  isUnresolved: false,
-                };
-
-              const classes: string[] = [part.type];
-
-              if (isUnresolved) classes.push('is-unresolved');
-              if (isResolved) classes.push('is-resolved');
-
-              frag.createSpan({
-                cls: `pandoc-citation-formatting ${classes.join(' ')}`,
-                text: part.val,
-              });
-              continue;
-            }
-            case SegmentType.curlyBracket:
-            case SegmentType.bracket:
-            case SegmentType.separator:
-            case SegmentType.suppressor:
-            case SegmentType.prefix:
-            case SegmentType.suffix:
-            case SegmentType.locator:
-            case SegmentType.locatorLabel:
-            case SegmentType.locatorSuffix:
-              frag.createSpan({
-                cls: `pandoc-citation-formatting ${part.type}`,
-                text: part.val,
-              });
-              continue;
+        for (const [index, part] of match.entries()) {
+          const from = Math.max(start, part.from);
+          const to = Math.min(end, part.to);
+          if (from >= to) continue;
+          const span = doc.createElement('span');
+          const isKey = part.type === SegmentType.key;
+          span.className = isKey ? 'pandoc-citation' : 'pandoc-citation-formatting ' + part.type;
+          if (isKey) {
+            span.dataset.citekey = part.val;
+            span.dataset.source = ctx.sourcePath;
+            plugin.tooltipManager.bindPreviewTooltipHandler(span);
           }
+          if (isKey || part.type === SegmentType.at) {
+            const key = isKey ? part.val : match[index + 1]?.val;
+            if (cache.resolvedKeys.has(key)) span.classList.add('is-resolved');
+            if (cache.unresolvedKeys.has(key)) span.classList.add('is-unresolved');
+          }
+          span.textContent = text.slice(from, to);
+          frag.append(text.slice(pos, from), span);
+          pos = to;
         }
       }
 
-      if (didMatch) {
-        // Add trailing text
-        frag.appendText(content.substring(pos));
-        toRemove.push(node);
-        node.parentNode.insertBefore(frag, node);
-        frag = null;
-      }
+      frag.append(text.slice(pos, end));
+      node.replaceWith(frag);
     }
-
-    toRemove.forEach((n) => n.parentNode.removeChild(n));
   };
 }

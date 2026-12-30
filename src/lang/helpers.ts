@@ -19,7 +19,7 @@ import ro from './locale/ro';
 import ru from './locale/ru';
 import sq from './locale/sq';
 import tr from './locale/tr';
-import uk from './locale/tr';
+import uk from './locale/uk';
 import zhCN from './locale/zh-cn';
 import zhTW from './locale/zh-tw';
 
@@ -47,16 +47,14 @@ const localeMap: { [k: string]: Partial<typeof en> } = {
   tr,
   uk,
   'zh-TW': zhTW,
+  'zh-CN': zhCN,
+  'zh-cn': zhCN,
   zh: zhCN,
 };
 
 const lang = window.localStorage.getItem('language');
-const locale = localeMap[lang || 'en'];
+const locale = localeMap[lang] || en;
 
 export function t(str: keyof typeof en): string {
-  if (!locale) {
-    console.error('Error: locale not found', lang);
-  }
-
-  return (locale && locale[str]) || en[str];
+  return locale[str] || en[str];
 }
