@@ -1,5 +1,7 @@
 # Custom Pandoc Reference
 
+**[下载 1.4.0 安装包（ZIP）](https://github.com/12qweas/obsidian-pandoc-reference-list/releases/download/1.4.0/Custom-obsidian-pandoc-reference-1.4.0.zip)** · [查看发布说明](https://github.com/12qweas/obsidian-pandoc-reference-list/releases/tag/1.4.0) · [试用示例](#配套示例笔记)
+
 在 Obsidian 桌面端写作时，用稳定的 ID 引用图片和表格，用 Pandoc 引用键管理文献。调整段落顺序后，图号和表号会随定义位置更新。实时预览和阅读视图都能显示编号，Markdown 源文件保留原来的标记。
 
 [安装与升级](#安装与升级) · [快速体验](#快速体验) · [图表引用](#图表引用) · [文献库配置](#文献库配置) · [文献引用](#文献引用) · [命令与设置](#命令与设置) · [常见问题](#常见问题) · [从源码构建](#从源码构建)
@@ -15,12 +17,12 @@
 
 ## 安装与升级
 
-本说明对应 `main` 分支的 1.4.0 代码。请先核对下载页的版本号。如果 [Releases](https://github.com/12qweas/obsidian-pandoc-reference-list/releases) 中只有较早的版本，可按[从源码构建](#从源码构建)体验这里的全部功能。
+适用于 **Obsidian 桌面端**。安装包已编译好，无需安装 Node.js 或运行构建命令。只用图表功能也无需配置 Pandoc 或 Zotero。
 
-1. 在 [Releases](https://github.com/12qweas/obsidian-pandoc-reference-list/releases) 展开同一个版本的 **Assets**，下载 `main.js`、`manifest.json` 和 `styles.css`。GitHub 自动生成的 `Source code (zip)` 不含编译好的 `main.js`。
-2. 在需要启用插件的 Obsidian 仓库中，进入配置目录下的 `plugins` 文件夹。默认配置目录是 `.obsidian`，如果更改过配置目录，请使用实际名称。
-3. 新建 `Custom-obsidian-pandoc-reference` 文件夹，将三个文件直接放进去。目录名和大小写要与 `manifest.json` 中的 `id` 一致。
-4. 重新打开 Obsidian，在 **设置 → 第三方插件** 中允许使用第三方插件，找到并启用 **Custom Pandoc Reference**。打开一篇 Markdown 笔记，状态栏应出现 `@` 图标。
+1. [下载 Custom-obsidian-pandoc-reference-1.4.0.zip](https://github.com/12qweas/obsidian-pandoc-reference-list/releases/download/1.4.0/Custom-obsidian-pandoc-reference-1.4.0.zip) 并解压。找到直接包含 `main.js`、`manifest.json` 和 `styles.css` 的 `Custom-obsidian-pandoc-reference` 文件夹。
+2. 将这个文件夹整个复制到目标仓库的 `.obsidian/plugins/` 下。如果没有 `plugins` 文件夹就新建一个。如果更改过配置目录，请将 `.obsidian` 换成实际目录名。
+3. 对照下方目录结构，确认插件目录内直接放着三个文件。部分解压工具会多建一层带版本号的文件夹，复制时请跳过这一层。
+4. 重新打开 Obsidian，在 **设置 → 第三方插件** 中允许使用第三方插件，找到并启用 **Custom Pandoc Reference**。打开一篇 Markdown 笔记，状态栏应出现 `@` 图标。可用[快速体验](#快速体验)核对编号和跳转效果。
 
 ```text
 你的仓库/
@@ -33,6 +35,8 @@
 ```
 
 **升级时**先停用插件，用新版本的三个同名文件替换旧文件，再重新启用。保留已有的 `data.json`，其中保存了文献库路径、图表样式等个人设置。
+
+也可以在 [Releases](https://github.com/12qweas/obsidian-pandoc-reference-list/releases) 的 **Assets** 中分别下载同一版本的三个文件，手动放进上面的插件目录。GitHub 自动生成的 `Source code (zip)` 只含源码，不含编译好的 `main.js`。
 
 ## 快速体验
 
